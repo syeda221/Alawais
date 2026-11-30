@@ -9,6 +9,8 @@ use App\Models\VendorLedger;
 use App\Models\VendorPayment;
 use App\Models\VendorBilty;
 use App\Models\Purchase;
+use App\Models\Customer;
+use App\Models\CustomerLedger;
 use Illuminate\Support\Facades\DB;
 
 class VendorController extends Controller
@@ -197,5 +199,44 @@ class VendorController extends Controller
         return response()->json([
             'closing_balance' => $ledger ? $ledger->closing_balance : 0
         ]);
+    }
+
+    public function convertToDual($id)
+    {
+        $vendor = Vendor::findOrFail($id);
+        $vendorName = trim($vendor->name);
+
+        // Check if customer with this exact name already exists
+        $customer = Customer::where('customer_name', $vendorName)->first();
+
+        if ($customer) {
+            // Already exists as customer, ensure customer_type is 'Dual Party'
+            $customer->update([
+                'customer_type' => 'Dual Party',
+            ]);
+        } else {
+            // Generate next VC- ID
+            $latestId = 'VC-' . str_pad((Customer::max('id') ?? 0) + 1, 3, '0', STR_PAD_LEFT);
+
+            $customer = Customer::create([
+                'customer_id'     => $latestId,
+                'customer_name'   => $vendorName,
+                'mobile'          => $vendor->phone,
+                'address'         => $vendor->address,
+                'opening_balance' => 0,
+                'customer_type'   => 'Dual Party',
+                'status'          => 'active',
+            ]);
+
+            CustomerLedger::create([
+                'customer_id'      => $customer->id,
+                'admin_or_user_id' => Auth::id(),
+                'opening_balance'  => 0,
+                'closing_balance'  => 0,
+                'previous_balance' => 0,
+            ]);
+        }
+
+        return redirect()->route('dual.party.create')->with('success', "Vendor '{$vendorName}' successfully converted to Dual Party (Customer & Vendor)!");
     }
 }

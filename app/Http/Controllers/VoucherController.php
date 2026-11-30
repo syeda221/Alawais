@@ -40,11 +40,43 @@ class VoucherController extends Controller
             ->join(DB::raw('(SELECT vendor_id, MAX(id) as max_id FROM vendor_ledgers GROUP BY vendor_id) as vl2'), 'vl1.id', '=', 'vl2.max_id')
             ->pluck('vl1.closing_balance', 'vl1.vendor_id');
 
-        foreach ($customers as $c) {
-            $c->current_balance = isset($cLedgers[$c->id]) ? (float)$cLedgers[$c->id] : (float)($c->opening_balance ?? 0);
-        }
+        // Fast lookup for vendor balances by name
+        $vBalByName = [];
         foreach ($vendors as $v) {
-            $v->current_balance = isset($vLedgers[$v->id]) ? (float)$vLedgers[$v->id] : (float)($v->opening_balance ?? 0);
+            $vBalByName[$v->name] = isset($vLedgers[$v->id]) ? (float)$vLedgers[$v->id] : (float)($v->opening_balance ?? 0);
+        }
+
+        // Fast lookup for customer balances and dual party detection
+        $cBalByName = [];
+        $dualPartyNames = [];
+        foreach ($customers as $c) {
+            $cBal = isset($cLedgers[$c->id]) ? (float)$cLedgers[$c->id] : (float)($c->opening_balance ?? 0);
+            $cBalByName[$c->customer_name] = $cBal;
+            if ($c->customer_type === 'Dual Party' || str_starts_with($c->customer_id ?? '', 'VC-')) {
+                $dualPartyNames[$c->customer_name] = true;
+            }
+        }
+
+        foreach ($customers as $c) {
+            $cBal = isset($cLedgers[$c->id]) ? (float)$cLedgers[$c->id] : (float)($c->opening_balance ?? 0);
+            if (!empty($dualPartyNames[$c->customer_name])) {
+                $vBal = $vBalByName[$c->customer_name] ?? 0;
+                // Net Balance = Customer Receivable (Dr) - Vendor Payable (Cr)
+                $c->current_balance = $cBal - $vBal;
+            } else {
+                $c->current_balance = $cBal;
+            }
+        }
+
+        foreach ($vendors as $v) {
+            $vBal = isset($vLedgers[$v->id]) ? (float)$vLedgers[$v->id] : (float)($v->opening_balance ?? 0);
+            if (!empty($dualPartyNames[$v->name])) {
+                $cBal = $cBalByName[$v->name] ?? 0;
+                // For a Dual Party, net closing balance of the party is Customer Dr - Vendor Cr
+                $v->current_balance = $cBal - $vBal;
+            } else {
+                $v->current_balance = $vBal;
+            }
         }
 
         $lastRvid = \App\Models\ReceiptsVoucher::latest('id')->first();

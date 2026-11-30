@@ -116,6 +116,8 @@ Route::middleware('auth')->group(function () {
     Route::get('/dual-party/create', [CustomerController::class, 'createDual'])->name('dual.party.create');
     Route::post('/dual-party/store', [CustomerController::class, 'storeDual'])->name('dual.party.store');
     Route::get('/dual-party/ledger/{id}', [CustomerController::class, 'dualPartyLedger'])->name('dual.party.ledger');
+    Route::get('/customers/convert-to-dual/{id}', [CustomerController::class, 'convertToDual'])->name('customers.convertToDual');
+    Route::get('/vendors/convert-to-dual/{id}', [VendorController::class, 'convertToDual'])->name('vendors.convertToDual');
 
 
     // New

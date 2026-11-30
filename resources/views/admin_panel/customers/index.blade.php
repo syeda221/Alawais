@@ -72,6 +72,14 @@
                                 <i class="fa-solid {{ $customer->status === 'active' ? 'fa-toggle-on' : 'fa-toggle-off' }}"></i>
                             </a>
 
+                            <button type="button"
+                                class="btn btn-sm btn-info text-white btn-convert-dual"
+                                title="Make Dual Party (Customer & Vendor)"
+                                data-url="{{ route('customers.convertToDual', $customer->id) }}"
+                                data-name="{{ $customer->customer_name }}">
+                                <i class="fas fa-people-arrows"></i> Make Dual
+                            </button>
+
 
                         </td>
                     </tr>
@@ -82,4 +90,32 @@
     </div>
 </div>
 </div>
+@endsection
+
+@section('scripts')
+<script>
+    $(document).ready(function() {
+        $(document).on('click', '.btn-convert-dual', function(e) {
+            e.preventDefault();
+            var url = $(this).data('url');
+            var name = $(this).data('name') || 'this customer';
+
+            Swal.fire({
+                title: 'Convert to Dual Party?',
+                html: 'Are you sure you want to convert <strong>' + name + '</strong> to <strong>Dual Party (Customer & Vendor)</strong>?<br><small class="text-muted">A linked vendor account will be created automatically.</small>',
+                icon: 'question',
+                showCancelButton: true,
+                confirmButtonColor: '#0ea5e9',
+                cancelButtonColor: '#6b7280',
+                confirmButtonText: 'Yes, Convert!',
+                cancelButtonText: 'Cancel',
+                reverseButtons: true
+            }).then(function(result) {
+                if (result.isConfirmed) {
+                    window.location.href = url;
+                }
+            });
+        });
+    });
+</script>
 @endsection

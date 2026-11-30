@@ -45,6 +45,13 @@
                                 <td>{{ $v->address }}</td>
                                 <td>
                                     <button class="btn btn-sm btn-primary btn-edit-vendor" data-id="{{ $v->id }}">Edit</button>
+                                    <button type="button" 
+                                        class="btn btn-sm btn-info text-white btn-convert-dual" 
+                                        title="Make Dual Party (Customer & Vendor)"
+                                        data-url="{{ route('vendors.convertToDual', $v->id) }}"
+                                        data-name="{{ $v->name }}">
+                                        <i class="fas fa-people-arrows"></i> Make Dual
+                                    </button>
                                 </td>
                             </tr>
                             @endforeach
@@ -125,6 +132,29 @@
             // Show modal
             var modal = new bootstrap.Modal(document.getElementById('vendorModal'));
             modal.show();
+        });
+
+        // Convert to Dual Party Confirmation
+        $(document).on('click', '.btn-convert-dual', function(e) {
+            e.preventDefault();
+            var url = $(this).data('url');
+            var name = $(this).data('name') || 'this vendor';
+
+            Swal.fire({
+                title: 'Convert to Dual Party?',
+                html: 'Are you sure you want to convert <strong>' + name + '</strong> to <strong>Dual Party (Customer & Vendor)</strong>?<br><small class="text-muted">A linked customer account will be created automatically.</small>',
+                icon: 'question',
+                showCancelButton: true,
+                confirmButtonColor: '#0ea5e9',
+                cancelButtonColor: '#6b7280',
+                confirmButtonText: 'Yes, Convert!',
+                cancelButtonText: 'Cancel',
+                reverseButtons: true
+            }).then(function(result) {
+                if (result.isConfirmed) {
+                    window.location.href = url;
+                }
+            });
         });
     });
 </script>

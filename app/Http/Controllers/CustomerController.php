@@ -343,7 +343,60 @@ class CustomerController extends Controller
             }
         }
 
+        // If customer_type is Dual Party, ensure matching vendor exists
+        if ($customer->customer_type === 'Dual Party') {
+            $vendorExists = \App\Models\Vendor::where('name', $customer->customer_name)->first();
+            if (!$vendorExists) {
+                $vendor = \App\Models\Vendor::create([
+                    'name'            => $customer->customer_name,
+                    'phone'           => $customer->mobile,
+                    'address'         => $customer->address,
+                    'opening_balance' => 0,
+                ]);
+                \App\Models\VendorLedger::create([
+                    'vendor_id'        => $vendor->id,
+                    'admin_or_user_id' => Auth::id(),
+                    'opening_balance'  => 0,
+                    'closing_balance'  => 0,
+                    'previous_balance' => 0,
+                ]);
+            }
+        }
+
         return redirect()->route('customers.index')->with('success', 'Customer updated successfully.');
+    }
+
+    public function convertToDual($id)
+    {
+        $customer = Customer::findOrFail($id);
+        $customerName = trim($customer->customer_name);
+
+        // Update customer type to Dual Party
+        $customer->update([
+            'customer_type' => 'Dual Party',
+        ]);
+
+        // Check if vendor with this exact name already exists
+        $vendor = \App\Models\Vendor::where('name', $customerName)->first();
+
+        if (!$vendor) {
+            $vendor = \App\Models\Vendor::create([
+                'name'            => $customerName,
+                'phone'           => $customer->mobile,
+                'address'         => $customer->address,
+                'opening_balance' => 0,
+            ]);
+
+            \App\Models\VendorLedger::create([
+                'vendor_id'        => $vendor->id,
+                'admin_or_user_id' => Auth::id(),
+                'opening_balance'  => 0,
+                'closing_balance'  => 0,
+                'previous_balance' => 0,
+            ]);
+        }
+
+        return redirect()->route('dual.party.create')->with('success', "Customer '{$customerName}' successfully converted to Dual Party (Customer & Vendor)!");
     }
 
     public function destroy($id)
