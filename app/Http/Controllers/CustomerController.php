@@ -56,8 +56,39 @@ class CustomerController extends Controller
         return view('admin_panel.customers.create', compact('latestId'));
     }
 
+    public static function syncDualPartyVendors()
+    {
+        $dualCustomers = Customer::where('customer_type', 'Dual Party')
+            ->orWhere('customer_id', 'LIKE', 'VC-%')
+            ->get();
+
+        foreach ($dualCustomers as $dp) {
+            $name = trim($dp->customer_name);
+            if ($name === '') continue;
+
+            $vendorExists = \App\Models\Vendor::where('name', $name)->exists();
+            if (!$vendorExists) {
+                $newVendor = \App\Models\Vendor::create([
+                    'name'            => $name,
+                    'phone'           => $dp->mobile,
+                    'address'         => $dp->address,
+                    'opening_balance' => 0,
+                ]);
+
+                \App\Models\VendorLedger::create([
+                    'vendor_id'        => $newVendor->id,
+                    'admin_or_user_id' => Auth::id() ?? 1,
+                    'opening_balance'  => 0,
+                    'closing_balance'  => 0,
+                    'previous_balance' => 0,
+                ]);
+            }
+        }
+    }
+
     public function createDual()
     {
+        self::syncDualPartyVendors();
         $latestId = 'VC-' . str_pad(Customer::max('id') + 1, 3, '0', STR_PAD_LEFT);
         $dualParties = Customer::where('customer_type', 'Dual Party')->orWhere('customer_id', 'LIKE', 'VC-%')->latest()->get();
         return view('admin_panel.dual_party.create', compact('latestId', 'dualParties'));
@@ -272,6 +303,10 @@ class CustomerController extends Controller
         // Customer create
         $customer = Customer::create($data);
 
+        if (($data['customer_type'] ?? '') === 'Dual Party') {
+            self::syncDualPartyVendors();
+        }
+
         // Ledger me entry agar opening balance dia gaya ho
         $opening = $data['opening_balance'] ?? 0;
 
@@ -355,7 +390,7 @@ class CustomerController extends Controller
                 ]);
                 \App\Models\VendorLedger::create([
                     'vendor_id'        => $vendor->id,
-                    'admin_or_user_id' => Auth::id(),
+                    'admin_or_user_id' => Auth::id() ?? 1,
                     'opening_balance'  => 0,
                     'closing_balance'  => 0,
                     'previous_balance' => 0,
@@ -389,7 +424,7 @@ class CustomerController extends Controller
 
             \App\Models\VendorLedger::create([
                 'vendor_id'        => $vendor->id,
-                'admin_or_user_id' => Auth::id(),
+                'admin_or_user_id' => Auth::id() ?? 1,
                 'opening_balance'  => 0,
                 'closing_balance'  => 0,
                 'previous_balance' => 0,

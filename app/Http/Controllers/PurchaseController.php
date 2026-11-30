@@ -87,7 +87,7 @@ class PurchaseController extends Controller
 
     public function add_purchase()
     {
-        // $userId = Auth::id();
+        \App\Http\Controllers\CustomerController::syncDualPartyVendors();
         $Purchase = Purchase::get();
         $Vendor = Vendor::get();
         $Warehouse = Warehouse::get();
