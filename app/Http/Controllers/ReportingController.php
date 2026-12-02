@@ -791,7 +791,8 @@ class ReportingController extends Controller
     public function fetch_dual_party_ledger(Request $request)
     {
         $customerId = $request->customer_id;
-        $start = $request->start_date;
+        $startDate = $request->start_date;
+        $start = $startDate . ' 00:00:00';
         $end = $request->end_date . ' 23:59:59';
         
         $customer = \App\Models\Customer::find($customerId);
@@ -799,8 +800,12 @@ class ReportingController extends Controller
 
         $vendor = \App\Models\Vendor::where('name', $customer->customer_name)->first();
 
-        // Standardize Opening Balance (Dr is positive, Cr is negative)
-        $opening = ($customer->opening_balance ?? 0) - ($vendor ? ($vendor->opening_balance ?? 0) : 0);
+        // Standardize Base Opening Balance (Dr is positive, Cr is negative)
+        $baseOpening = ($customer->opening_balance ?? 0) - ($vendor ? ($vendor->opening_balance ?? 0) : 0);
+
+        // Calculate net balance from all transactions strictly before start_date
+        $priorBalance = $this->calculateDualPartyPriorBalance($customer, $vendor, $startDate, $start);
+        $opening = $baseOpening + $priorBalance;
 
         // Fetch CUSTOMER side transactions
         $sales = DB::table('sales')
@@ -1011,6 +1016,91 @@ class ReportingController extends Controller
         ]);
     }
 
+    /**
+     * Calculate net dual-party balance from all transactions strictly before start_date.
+     */
+    private function calculateDualPartyPriorBalance($customer, $vendor, string $startDate, string $startDateTime): float
+    {
+        $net = 0.0;
+
+        $net += (float) DB::table('sales')
+            ->where('customer', $customer->id)
+            ->where('created_at', '<', $startDateTime)
+            ->selectRaw('COALESCE(SUM(total_net - (COALESCE(cash, 0) + COALESCE(card, 0))), 0) as net')
+            ->value('net');
+
+        $net += (float) DB::table('customer_payments')
+            ->where('customer_id', $customer->id)
+            ->where('payment_date', '<', $startDate)
+            ->selectRaw("COALESCE(SUM(CASE WHEN adjustment_type = 'plus' THEN amount ELSE -amount END), 0) as net")
+            ->value('net');
+
+        $net += (float) DB::table('sales_returns')
+            ->where('customer', $customer->id)
+            ->where('created_at', '<', $startDateTime)
+            ->selectRaw('COALESCE(SUM((COALESCE(cash, 0) + COALESCE(card, 0)) - total_net), 0) as net')
+            ->value('net');
+
+        if ($vendor) {
+            $net -= (float) DB::table('purchases')
+                ->where('vendor_id', $vendor->id)
+                ->where('purchase_date', '<', $startDate)
+                ->sum('net_amount');
+
+            $net += (float) DB::table('purchase_returns')
+                ->where('vendor_id', $vendor->id)
+                ->where('return_date', '<', $startDate)
+                ->sum('net_amount');
+
+            $net += (float) DB::table('vendor_payments')
+                ->where('vendor_id', $vendor->id)
+                ->where('payment_date', '<', $startDate)
+                ->sum('amount');
+        }
+
+        $priorTvs = DB::table('transfer_vouchers')
+            ->where(function ($q) use ($customer, $vendor) {
+                $q->where('source_party_type', 'customer')->where('source_party_id', $customer->id)
+                    ->orWhere('destination_party_type', 'customer')->where('destination_party_id', $customer->id)
+                    ->orWhere('customer_id', $customer->id);
+                if ($vendor) {
+                    $q->orWhere('source_party_type', 'vendor')->where('source_party_id', $vendor->id)
+                        ->orWhere('destination_party_type', 'vendor')->where('destination_party_id', $vendor->id)
+                        ->orWhere('vendor_id', $vendor->id);
+                }
+            })
+            ->where('transfer_date', '<', $startDate)
+            ->get();
+
+        foreach ($priorTvs as $tv) {
+            if (($tv->source_party_type == 'customer' && $tv->source_party_id == $customer->id) || ($tv->customer_id == $customer->id && !$tv->source_party_type)) {
+                $net -= (float) $tv->amount;
+            } elseif ($tv->destination_party_type == 'customer' && $tv->destination_party_id == $customer->id) {
+                $net += (float) $tv->amount;
+            }
+
+            if ($vendor) {
+                if ($tv->source_party_type == 'vendor' && $tv->source_party_id == $vendor->id) {
+                    $net += (float) $tv->amount;
+                } elseif (($tv->destination_party_type == 'vendor' && $tv->destination_party_id == $vendor->id) || ($tv->vendor_id == $vendor->id && !$tv->destination_party_type)) {
+                    $net -= (float) $tv->amount;
+                }
+            }
+        }
+
+        $net += (float) DB::table('other_incomes')
+            ->where(function ($q) use ($customer, $vendor) {
+                $q->where('party_type', 'customer')->where('customer_id', $customer->id);
+                if ($vendor) {
+                    $q->orWhere('party_type', 'vendor')->where('vendor_id', $vendor->id);
+                }
+            })
+            ->where('date', '<', $startDate)
+            ->sum('amount');
+
+        return $net;
+    }
+
     public function fetch_customer_ledger(Request $request)
     {
         $customerId = $request->customer_id;
@@ -1018,7 +1108,8 @@ class ReportingController extends Controller
         $end = $request->end_date;
         $customer = DB::table('customers')->where('id', $customerId)->first();
 
-        $opening = $customer->opening_balance ?? 0;
+        $baseOpening = (float) ($customer->opening_balance ?? 0);
+        $opening = $baseOpening + $this->calculateCustomerPriorBalance($customerId, $start, $start . ' 00:00:00');
 
         // Sales = Debit
         $end = $end . ' 23:59:59';
@@ -1180,6 +1271,67 @@ class ReportingController extends Controller
         ]);
     }
 
+    /**
+     * Calculate net customer balance from all transactions strictly before start_date.
+     */
+    private function calculateCustomerPriorBalance($customerId, string $startDate, string $startDateTime): float
+    {
+        $net = 0.0;
+
+        $net += (float) DB::table('sales')
+            ->where('customer', $customerId)
+            ->where('created_at', '<', $startDateTime)
+            ->selectRaw('COALESCE(SUM(total_net - (COALESCE(cash, 0) + COALESCE(card, 0))), 0) as net')
+            ->value('net');
+
+        $net += (float) DB::table('customer_payments')
+            ->where('customer_id', $customerId)
+            ->where('payment_date', '<', $startDate)
+            ->selectRaw("COALESCE(SUM(CASE WHEN adjustment_type = 'plus' THEN amount ELSE -amount END), 0) as net")
+            ->value('net');
+
+        $net += (float) DB::table('sales_returns')
+            ->where('customer', $customerId)
+            ->where('created_at', '<', $startDateTime)
+            ->selectRaw('COALESCE(SUM((COALESCE(cash, 0) + COALESCE(card, 0)) - total_net), 0) as net')
+            ->value('net');
+
+        $net -= (float) DB::table('receipts_vouchers')
+            ->where('type', 'customer')
+            ->where('party_id', $customerId)
+            ->where('receipt_date', '<', $startDate)
+            ->sum('total_amount');
+
+        $net += (float) DB::table('payment_vouchers')
+            ->where('type', 'customer')
+            ->where('party_id', $customerId)
+            ->where('receipt_date', '<', $startDate)
+            ->sum('total_amount');
+
+        $priorTvs = DB::table('transfer_vouchers')
+            ->where(function ($q) use ($customerId) {
+                $q->where('source_party_type', 'customer')->where('source_party_id', $customerId)
+                    ->orWhere('destination_party_type', 'customer')->where('destination_party_id', $customerId)
+                    ->orWhere('customer_id', $customerId);
+            })
+            ->where('transfer_date', '<', $startDate)
+            ->get();
+
+        foreach ($priorTvs as $tv) {
+            $isSource = ($tv->source_party_type == 'customer' && $tv->source_party_id == $customerId)
+                || ($tv->customer_id == $customerId && !$tv->source_party_type);
+            $net += $isSource ? -(float) $tv->amount : (float) $tv->amount;
+        }
+
+        $net += (float) DB::table('other_incomes')
+            ->where('party_type', 'customer')
+            ->where('customer_id', $customerId)
+            ->where('date', '<', $startDate)
+            ->sum('amount');
+
+        return $net;
+    }
+
     public function vendor_ledger_report()
     {
         $dualPartyNames = DB::table('customers')
@@ -1255,7 +1407,8 @@ class ReportingController extends Controller
         $transactions = $purchases->merge($returns)->merge($payments)->sortBy('date')->values()->all();
 
         // 🔹 Running Balance Calculation (Debit increases, Credit decreases)
-       $opening = (float) str_replace(',', '', $vendor->opening_balance ?? 0);
+        $baseOpening = (float) str_replace(',', '', $vendor->opening_balance ?? 0);
+        $opening = $baseOpening + $this->calculateVendorPriorBalance($vendorId, $start);
 
         $tvs = DB::table('transfer_vouchers')
             ->where(function($q) use ($vendorId) {
@@ -1322,6 +1475,55 @@ class ReportingController extends Controller
             'opening_balance' => $opening,
             'transactions' => $transactions,
         ]);
+    }
+
+    /**
+     * Calculate net vendor balance from all transactions strictly before start_date.
+     */
+    private function calculateVendorPriorBalance($vendorId, string $startDate): float
+    {
+        $net = 0.0;
+
+        $net += (float) DB::table('purchases')
+            ->where('vendor_id', $vendorId)
+            ->where('purchase_date', '<', $startDate)
+            ->sum('net_amount');
+
+        $net -= (float) DB::table('purchase_returns')
+            ->where('vendor_id', $vendorId)
+            ->where('return_date', '<', $startDate)
+            ->sum('net_amount');
+
+        $net += (float) DB::table('vendor_payments')
+            ->where('vendor_id', $vendorId)
+            ->where('payment_date', '<', $startDate)
+            ->selectRaw("COALESCE(SUM(CASE WHEN adjustment_type = 'plus' THEN amount ELSE -amount END), 0) as net")
+            ->value('net');
+
+        $priorTvs = DB::table('transfer_vouchers')
+            ->where(function ($q) use ($vendorId) {
+                $q->where('source_party_type', 'vendor')->where('source_party_id', $vendorId)
+                    ->orWhere('destination_party_type', 'vendor')->where('destination_party_id', $vendorId)
+                    ->orWhere('vendor_id', $vendorId);
+            })
+            ->where('transfer_date', '<', $startDate)
+            ->get();
+
+        foreach ($priorTvs as $tv) {
+            $isSource = ($tv->source_party_type == 'vendor' && $tv->source_party_id == $vendorId);
+            if (!$tv->source_party_type && $tv->vendor_id == $vendorId) {
+                $isSource = false;
+            }
+            $net += $isSource ? (float) $tv->amount : -(float) $tv->amount;
+        }
+
+        $net -= (float) DB::table('other_incomes')
+            ->where('party_type', 'vendor')
+            ->where('vendor_id', $vendorId)
+            ->where('date', '<', $startDate)
+            ->sum('amount');
+
+        return $net;
     }
 
     public function party_balance_report()
