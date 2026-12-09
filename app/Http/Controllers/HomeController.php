@@ -63,10 +63,23 @@ class HomeController extends Controller
                 ->take(6)
                 ->get();
 
+            $vendorLedgers = DB::table('vendor_ledgers')
+                ->orderByDesc('id')
+                ->get()
+                ->unique('vendor_id')
+                ->pluck('closing_balance', 'vendor_id');
+
             $vendors = DB::table('vendors')
-                ->orderByDesc('opening_balance')
+                ->get()
+                ->map(function ($v) use ($vendorLedgers) {
+                    $v->payable_balance = $vendorLedgers->has($v->id)
+                        ? (float) $vendorLedgers[$v->id]
+                        : (float) str_replace(',', '', $v->opening_balance ?? 0);
+                    return $v;
+                })
+                ->sortByDesc('payable_balance')
                 ->take(6)
-                ->get();
+                ->values();
             $vendorNamesList = $vendors->take(3)->pluck('name')->implode(', ');
 
             $recentPayments = DB::table('customer_payments')

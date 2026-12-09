@@ -967,7 +967,7 @@
                                 </td>
                                 <td>{{ $v->phone ?? 'Registered' }}</td>
                                 <td class="text-end" style="color: var(--erp-danger); font-weight: 700;">
-                                    Rs {{ number_format($v->opening_balance) }}
+                                    Rs {{ number_format($v->payable_balance ?? $v->opening_balance) }}
                                 </td>
                                 <td class="text-center"><span class="badge-pill-success">Active</span></td>
                             </tr>
