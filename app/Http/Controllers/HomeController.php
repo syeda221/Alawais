@@ -63,6 +63,10 @@ class HomeController extends Controller
                 ->take(6)
                 ->get();
 
+            $dualPartyNames = DB::table('customers')
+                ->where('customer_type', 'Dual Party')
+                ->pluck('customer_name');
+
             $vendorLedgers = DB::table('vendor_ledgers')
                 ->orderByDesc('id')
                 ->get()
@@ -70,6 +74,7 @@ class HomeController extends Controller
                 ->pluck('closing_balance', 'vendor_id');
 
             $vendors = DB::table('vendors')
+                ->whereNotIn('name', $dualPartyNames)
                 ->get()
                 ->map(function ($v) use ($vendorLedgers) {
                     $v->payable_balance = $vendorLedgers->has($v->id)
