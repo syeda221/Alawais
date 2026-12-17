@@ -32,7 +32,11 @@ class HomeController extends Controller
 
             $totalExpenses = DB::table('expense_vouchers')->sum('total_amount') ?? 0;
             $expenseCount = DB::table('expense_vouchers')->count();
-            $pumpLossExpenses = DB::table('expense_vouchers')->where('remarks', 'like', '%loss%')->sum('total_amount') ?? 0;
+            $pumpLossExpenses = DB::table('expense_vouchers')
+                ->where('remarks', 'like', '%loss%')
+                ->whereMonth('entry_date', now()->month)
+                ->whereYear('entry_date', now()->year)
+                ->sum('total_amount') ?? 0;
 
             $netOperatingPosition = ($totalSales + $totalCustomerRecovery) - $totalExpenses;
 

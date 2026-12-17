@@ -634,7 +634,7 @@
                 </div>
             </div>
             <div class="erp-card-footer">
-                <a href="{{ route('expense-vochers') }}">Expense Vouchers <i class="fa-solid fa-arrow-right"></i></a>
+                <a href="{{ route('report.expense') }}">Expense Vouchers <i class="fa-solid fa-arrow-right"></i></a>
             </div>
         </div>
 

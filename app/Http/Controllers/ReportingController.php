@@ -1563,13 +1563,14 @@ class ReportingController extends Controller
                     }
                 }
 
+                $netBalance = $balance - $vendorSide;
                 $results[] = [
                     'name' => $c->customer_name,
                     'type' => $c->customer_type == 'Dual Party' ? 'Dual Party' : 'Customer',
                     'mobile' => $c->mobile,
                     'address' => $c->address,
-                    'balance' => $balance + $vendorSide, // For dual party, balance is net
-                    'side' => ($balance + $vendorSide) >= 0 ? 'Dr' : 'Cr',
+                    'balance' => $netBalance, // For dual party, balance is net (Receivable - Payable)
+                    'side' => $netBalance >= 0 ? 'Dr' : 'Cr',
                 ];
             }
         }
@@ -1600,9 +1601,11 @@ class ReportingController extends Controller
             }
         }
 
+        $sortedResults = collect($results)->sortByDesc('balance')->values()->all();
+
         return response()->json([
-            'results' => $results,
-            'total' => collect($results)->sum('balance'),
+            'results' => $sortedResults,
+            'total' => collect($sortedResults)->sum('balance'),
         ]);
     }
 
