@@ -2241,12 +2241,12 @@ class ReportingController extends Controller
 
                 $product = Product::find($pid);
                 
-                // Fetch actual purchase price
+                // Fetch actual purchase price at or before the time of sale
                 $latestPurchase = DB::table('purchase_items')
                     ->join('purchases', 'purchase_items.purchase_id', '=', 'purchases.id')
                     ->where('purchase_items.product_id', $pid)
-                    ->whereDate('purchases.purchase_date', '<=', \Carbon\Carbon::parse($sale->created_at)->toDateString())
-                    ->orderBy('purchases.purchase_date', 'desc')
+                    ->where('purchases.created_at', '<=', $sale->created_at)
+                    ->orderBy('purchases.created_at', 'desc')
                     ->orderBy('purchase_items.id', 'desc')
                     ->value('purchase_items.price');
                 
