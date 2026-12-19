@@ -108,11 +108,11 @@ class ReportingController extends Controller
     public function fetchItemStock(Request $request)
     {
         $productId = $request->product_id;
-        $startDate = $request->start_date ?? date('Y-m-01');
-        $endDate   = $request->end_date ?? date('Y-m-t');
+        $startDate = $request->filled('start_date') ? $request->start_date : null;
+        $endDate   = $request->filled('end_date') ? $request->end_date : null;
 
-        $startDateTime = $startDate . ' 00:00:00';
-        $endDateTime   = $endDate . ' 23:59:59';
+        $startDateTime = $startDate ? $startDate . ' 00:00:00' : null;
+        $endDateTime   = $endDate ? $endDate . ' 23:59:59' : null;
 
         $rows = [];
         $grandTotalValue = 0;
@@ -131,13 +131,21 @@ class ReportingController extends Controller
             ->paginate($perPage);
 
         foreach ($products as $product) {
-            // 🔹 Purchases in date range (for transaction view)
-            $purchaseData = DB::table('purchase_items')
-                ->where('product_id', $product->id)
-                ->whereBetween('created_at', [$startDateTime, $endDateTime])
+            // 🔹 Purchases (filter by invoice purchase_date, not created_at)
+            $purchaseQuery = DB::table('purchase_items')
+                ->join('purchases', 'purchase_items.purchase_id', '=', 'purchases.id')
+                ->where('purchase_items.product_id', $product->id);
+            if ($startDate && $endDate) {
+                $purchaseQuery->whereBetween('purchases.purchase_date', [$startDate, $endDate]);
+            } elseif ($startDate) {
+                $purchaseQuery->whereDate('purchases.purchase_date', '>=', $startDate);
+            } elseif ($endDate) {
+                $purchaseQuery->whereDate('purchases.purchase_date', '<=', $endDate);
+            }
+            $purchaseData = $purchaseQuery
                 ->select(
-                    DB::raw('COALESCE(SUM(qty),0) as total_qty'),
-                    DB::raw('COALESCE(SUM(line_total),0) as total_amount')
+                    DB::raw('COALESCE(SUM(purchase_items.qty),0) as total_qty'),
+                    DB::raw('COALESCE(SUM(purchase_items.line_total),0) as total_amount')
                 )
                 ->first();
 
@@ -153,22 +161,35 @@ class ReportingController extends Controller
                 ? ($allTimePurchase->total_amount / $allTimePurchase->total_qty)
                 : (float) ($product->wholesale_price ?? 0);
 
-            // 🔹 Inward Quantity (from inward_gatepasses) in date range
-            $inwardData = DB::table('inward_gatepasses')
+            // 🔹 Inward Quantity (from inward_gatepasses)
+            $inwardQuery = DB::table('inward_gatepasses')
                 ->join('inward_gatepass_items', 'inward_gatepasses.id', '=', 'inward_gatepass_items.inward_gatepass_id')
-                ->where('inward_gatepass_items.product_id', $product->id)
-                ->whereBetween('inward_gatepasses.gatepass_date', [$startDate, $endDate])
+                ->where('inward_gatepass_items.product_id', $product->id);
+            if ($startDate && $endDate) {
+                $inwardQuery->whereBetween('inward_gatepasses.gatepass_date', [$startDate, $endDate]);
+            } elseif ($startDate) {
+                $inwardQuery->whereDate('inward_gatepasses.gatepass_date', '>=', $startDate);
+            } elseif ($endDate) {
+                $inwardQuery->whereDate('inward_gatepasses.gatepass_date', '<=', $endDate);
+            }
+            $inwardData = $inwardQuery
                 ->select(DB::raw('COALESCE(SUM(inward_gatepass_items.qty),0) as total_inward_qty'))
                 ->first();
 
-            // 🔹 Sales in date range (for transaction view)
+            // 🔹 Sales
             $sold = 0.0;
             $saleAmount = 0.0;
-            $sales = DB::table('sales')
-                ->whereBetween('created_at', [$startDateTime, $endDateTime])
+            $salesQuery = DB::table('sales')
                 ->select('product', 'qty', 'per_total')
-                ->whereNotNull('product')
-                ->get();
+                ->whereNotNull('product');
+            if ($startDateTime && $endDateTime) {
+                $salesQuery->whereBetween('created_at', [$startDateTime, $endDateTime]);
+            } elseif ($startDateTime) {
+                $salesQuery->where('created_at', '>=', $startDateTime);
+            } elseif ($endDateTime) {
+                $salesQuery->where('created_at', '<=', $endDateTime);
+            }
+            $sales = $salesQuery->get();
 
             foreach ($sales as $s) {
                 $pIds = array_map('trim', explode(',', $s->product));
@@ -183,38 +204,65 @@ class ReportingController extends Controller
                 }
             }
 
-            // 🔹 Group Product Production (Stock Added) in date range
-            $producedData = DB::table('group_products')
-                ->where('product_id', $product->id)
-                ->whereBetween('created_at', [$startDateTime, $endDateTime])
+            // 🔹 Group Product Production (Stock Added)
+            $producedQuery = DB::table('group_products')
+                ->where('product_id', $product->id);
+            if ($startDateTime && $endDateTime) {
+                $producedQuery->whereBetween('created_at', [$startDateTime, $endDateTime]);
+            } elseif ($startDateTime) {
+                $producedQuery->where('created_at', '>=', $startDateTime);
+            } elseif ($endDateTime) {
+                $producedQuery->where('created_at', '<=', $endDateTime);
+            }
+            $producedData = $producedQuery
                 ->select(DB::raw('COALESCE(SUM(quantity_produced),0) as total_produced'))
                 ->first();
             $producedQty = (float) $producedData->total_produced;
 
-            // 🔹 Used as Component in Group Product (Stock Deducted) in date range
-            $usedData = DB::table('group_product_components')
-                ->where('product_id', $product->id)
-                ->whereBetween('created_at', [$startDateTime, $endDateTime])
+            // 🔹 Used as Component in Group Product (Stock Deducted)
+            $usedQuery = DB::table('group_product_components')
+                ->where('product_id', $product->id);
+            if ($startDateTime && $endDateTime) {
+                $usedQuery->whereBetween('created_at', [$startDateTime, $endDateTime]);
+            } elseif ($startDateTime) {
+                $usedQuery->where('created_at', '>=', $startDateTime);
+            } elseif ($endDateTime) {
+                $usedQuery->where('created_at', '<=', $endDateTime);
+            }
+            $usedData = $usedQuery
                 ->select(DB::raw('COALESCE(SUM(quantity_used),0) as total_used'))
                 ->first();
             $usedQty = (float) $usedData->total_used;
 
-            // 🔹 Purchase Returns in date range
-            $purchaseReturnData = DB::table('purchase_return_items')
+            // 🔹 Purchase Returns
+            $purchaseReturnQuery = DB::table('purchase_return_items')
                 ->join('purchase_returns', 'purchase_returns.id', '=', 'purchase_return_items.purchase_return_id')
-                ->where('purchase_return_items.product_id', $product->id)
-                ->whereBetween('purchase_returns.created_at', [$startDateTime, $endDateTime])
+                ->where('purchase_return_items.product_id', $product->id);
+            if ($startDateTime && $endDateTime) {
+                $purchaseReturnQuery->whereBetween('purchase_returns.created_at', [$startDateTime, $endDateTime]);
+            } elseif ($startDateTime) {
+                $purchaseReturnQuery->where('purchase_returns.created_at', '>=', $startDateTime);
+            } elseif ($endDateTime) {
+                $purchaseReturnQuery->where('purchase_returns.created_at', '<=', $endDateTime);
+            }
+            $purchaseReturnData = $purchaseReturnQuery
                 ->select(
                     DB::raw('COALESCE(SUM(purchase_return_items.qty),0) as total_return_qty'),
                     DB::raw('COALESCE(SUM(purchase_return_items.line_total),0) as total_return_amount')
                 )
                 ->first();
 
-            // 🔹 Sale Returns in date range
-            $saleReturnData = DB::table('sales_returns')
-                ->whereBetween('created_at', [$startDateTime, $endDateTime])
-                ->select('product', 'qty', 'per_total')
-                ->get();
+            // 🔹 Sale Returns
+            $saleReturnQuery = DB::table('sales_returns')
+                ->select('product', 'qty', 'per_total');
+            if ($startDateTime && $endDateTime) {
+                $saleReturnQuery->whereBetween('created_at', [$startDateTime, $endDateTime]);
+            } elseif ($startDateTime) {
+                $saleReturnQuery->where('created_at', '>=', $startDateTime);
+            } elseif ($endDateTime) {
+                $saleReturnQuery->where('created_at', '<=', $endDateTime);
+            }
+            $saleReturnData = $saleReturnQuery->get();
 
             $saleReturnQty = 0;
             $saleReturnAmount = 0;
