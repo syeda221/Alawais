@@ -2057,10 +2057,11 @@ class ReportingController extends Controller
             $endDate   = Carbon::now()->endOfMonth()->toDateString();
         }
 
-        list($boughtMap, $soldMap) = $this->buildGlobalStockMaps($startDate);
-
         // --- SALES PROFIT ---
-        $sales = Sale::whereBetween(DB::raw('DATE(created_at)'), [$startDate, $endDate])->get();
+        $sales = Sale::whereBetween(DB::raw('DATE(created_at)'), [$startDate, $endDate])
+            ->orderBy('created_at', 'asc')
+            ->orderBy('id', 'asc')
+            ->get();
         $totalSalesProfit = 0;
         $totalSalesAmount = 0;
         $totalExtraDiscount = 0;
@@ -2098,20 +2099,7 @@ class ReportingController extends Controller
                     $purchaseCost = 0;
                 }
 
-                $availableForCosting = ($boughtMap[$pid] ?? 0) - ($soldMap[$pid] ?? 0);
-                
-                if ($availableForCosting > 0) {
-                    $qtyWithCost = min($qty, $availableForCosting);
-                    $qtyFree = $qty - $qtyWithCost;
-                } else {
-                    $qtyWithCost = 0;
-                    $qtyFree = $qty;
-                }
-                
-                if (!isset($soldMap[$pid])) $soldMap[$pid] = 0;
-                $soldMap[$pid] += $qty;
-
-                $itemProfit = ($price - $purchaseCost) * $qtyWithCost + ($price - 0) * $qtyFree;
+                $itemProfit = ($price - $purchaseCost) * $qty;
                 $totalSalesProfit += $itemProfit;
                 
                 $productName = $product ? $product->item_name : 'Unknown Product (ID: '.$pid.')';
@@ -2199,10 +2187,11 @@ class ReportingController extends Controller
             $endDate   = Carbon::now()->endOfMonth()->toDateString();
         }
 
-        list($boughtMap, $soldMap) = $this->buildGlobalStockMaps($startDate);
-
         // --- SALES INFO ---
-        $sales = Sale::whereBetween(DB::raw('DATE(created_at)'), [$startDate, $endDate])->get();
+        $sales = Sale::whereBetween(DB::raw('DATE(created_at)'), [$startDate, $endDate])
+            ->orderBy('created_at', 'asc')
+            ->orderBy('id', 'asc')
+            ->get();
 
         $customerWiseData = [];
 
@@ -2241,35 +2230,18 @@ class ReportingController extends Controller
 
                 $product = Product::find($pid);
                 
-                // Fetch actual purchase price at or before the time of sale
+                // Fetch actual purchase price on or before the sale date
                 $latestPurchase = DB::table('purchase_items')
                     ->join('purchases', 'purchase_items.purchase_id', '=', 'purchases.id')
                     ->where('purchase_items.product_id', $pid)
-                    ->where('purchases.created_at', '<=', $sale->created_at)
-                    ->orderBy('purchases.created_at', 'desc')
+                    ->whereDate('purchases.purchase_date', '<=', \Carbon\Carbon::parse($sale->created_at)->toDateString())
+                    ->orderBy('purchases.purchase_date', 'desc')
                     ->orderBy('purchase_items.id', 'desc')
                     ->value('purchase_items.price');
                 
-                if ($latestPurchase) {
-                    $purchaseCost = (float) $latestPurchase;
-                } else {
-                    $purchaseCost = 0;
-                }
+                $purchaseCost = $latestPurchase ? (float) $latestPurchase : 0;
 
-                $availableForCosting = ($boughtMap[$pid] ?? 0) - ($soldMap[$pid] ?? 0);
-                
-                if ($availableForCosting > 0) {
-                    $qtyWithCost = min($qty, $availableForCosting);
-                    $qtyFree = $qty - $qtyWithCost;
-                } else {
-                    $qtyWithCost = 0;
-                    $qtyFree = $qty;
-                }
-                
-                if (!isset($soldMap[$pid])) $soldMap[$pid] = 0;
-                $soldMap[$pid] += $qty;
-
-                $itemProfit = ($price - $purchaseCost) * $qtyWithCost + ($price - 0) * $qtyFree;
+                $itemProfit = ($price - $purchaseCost) * $qty;
                 $saleProfit += $itemProfit;
             }
 
