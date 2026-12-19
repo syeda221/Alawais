@@ -294,55 +294,15 @@ class ReportingController extends Controller
 
     public function fetchFinancialSummary()
     {
-        // ── 1. Customer Dues (Total Sales - Total Received) ──────────────
-        $totalSales = DB::table('sales')->sum('total_net');
-        $totalSaleReturns = DB::table('sales_returns')->sum('total_net');
+        // ── 1. Customer Dues (single source of truth matching Party Balance Sheet) ──
+        $customerDues = DB::table('customers')->pluck('id')->sum(function ($customerId) {
+            return $this->calculateCustomerBalance($customerId);
+        });
 
-        // Cash collected directly on sale
-        $totalCashOnSale = DB::table('sales')->selectRaw('SUM(cash + card) as total')->value('total') ?? 0;
-
-        // Customer payments (minus adjustments)
-        $custPaymentsIn   = DB::table('customer_payments')->where('adjustment_type', '!=', 'plus')->sum('amount');
-        $custPaymentsPlus = DB::table('customer_payments')->where('adjustment_type', 'plus')->sum('amount');
-
-        // Receipt Vouchers for customers
-        $custRVs = DB::table('receipts_vouchers')->where('type', 'customer')->sum('total_amount');
-
-        // Payment Vouchers for customers (debit on customer = increases due)
-        $custPVs = DB::table('payment_vouchers')->where('type', 'customer')->sum('total_amount');
-
-        $customerDues = $totalSales
-            - $totalSaleReturns
-            - $totalCashOnSale
-            - $custPaymentsIn
-            + $custPaymentsPlus
-            - $custRVs
-            + $custPVs;
-
-        // Opening balance dues
-        $openingCustomerDues = DB::table('customers')->sum('opening_balance');
-        $customerDues += $openingCustomerDues;
-
-        // ── 2. Vendor Dues (Total Purchases - Total Paid) ─────────────────
-        $totalPurchases     = DB::table('purchases')->sum('net_amount');
-        $totalPurchReturns  = DB::table('purchase_returns')->sum('net_amount');
-        $totalPaidOnPurch   = DB::table('purchases')->sum('paid_amount');
-
-        $vendorPaymentsOut  = DB::table('vendor_payments')->sum('amount');
-
-        // Payment Vouchers for vendors (buying from them = credit)
-        $vendorPVs = DB::table('payment_vouchers')->where('type', 'vendor')->sum('total_amount');
-        $vendorRVs = DB::table('receipts_vouchers')->where('type', 'vendor')->sum('total_amount');
-
-        $vendorOpeningBalance = DB::table('vendors')->sum('opening_balance');
-
-        $vendorDues = $totalPurchases
-            - $totalPurchReturns
-            - $totalPaidOnPurch
-            - $vendorPaymentsOut
-            - $vendorRVs
-            + $vendorRVs
-            + $vendorOpeningBalance;
+        // ── 2. Vendor Dues (single source of truth matching Party Balance Sheet) ────
+        $vendorDues = DB::table('vendors')->pluck('id')->sum(function ($vendorId) {
+            return $this->calculateVendorBalance($vendorId);
+        });
 
         // ── 3. Cash/Bank Balances from Chart of Accounts ─────────────────
         // Account opening_balance is kept up-to-date by SimpleFinanceController
@@ -1590,13 +1550,15 @@ class ReportingController extends Controller
             $vendors = $query->get();
             foreach ($vendors as $v) {
                 $balance = $this->calculateVendorBalance($v->id);
+                // Convention: Dr (receivable) is positive, Cr (payable) is negative
+                $netVendorBalance = -$balance;
                 $results[] = [
                     'name' => $v->name,
                     'type' => 'Vendor',
                     'mobile' => $v->phone,
                     'address' => $v->address,
-                    'balance' => $balance,
-                    'side' => $balance >= 0 ? 'Dr' : 'Cr',
+                    'balance' => $netVendorBalance,
+                    'side' => $netVendorBalance >= 0 ? 'Dr' : 'Cr',
                 ];
             }
         }
@@ -1733,7 +1695,12 @@ class ReportingController extends Controller
             }
         }
 
-        return $opening + $purchases - $netPayments - $returns + $tvImpact;
+        $otherIncomes = (float) DB::table('other_incomes')
+            ->where('party_type', 'vendor')
+            ->where('vendor_id', $vendorId)
+            ->sum('amount');
+
+        return $opening + $purchases - $netPayments - $returns + $tvImpact - $otherIncomes;
     }
 
     public function cashbook()

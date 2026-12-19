@@ -202,8 +202,9 @@ $(document).ready(function() {
 
             let html = '';
             res.results.forEach((r, i) => {
-                const sideCls = r.balance >= 0 ? 'dr-text' : 'cr-text';
-                const sideText = r.balance >= 0 ? '(Dr)' : '(Cr)';
+                const side = r.side || (r.balance >= 0 ? 'Dr' : 'Cr');
+                const sideCls = side === 'Cr' ? 'cr-text' : 'dr-text';
+                const sideText = `(${side})`;
                 html += `
                     <tr>
                         <td class="text-center text-muted">${i+1}</td>
