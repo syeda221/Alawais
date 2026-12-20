@@ -1870,9 +1870,13 @@ class ReportingController extends Controller
                 ];
             });
 
-        // B. Customer Payments (Recoveries = minus, Refunds/Gave Cash = plus)
+        // B. Customer Payments (Cash account only: Recoveries = minus, Refunds/Gave Cash = plus)
         $rawCustomerPayments = DB::table('customer_payments')
             ->whereDate('payment_date', $selectedDate)
+            ->where(function ($q) {
+                $q->where('customer_payments.account_id', 1)
+                  ->orWhereNull('customer_payments.account_id');
+            })
             ->leftJoin('customers', 'customer_payments.customer_id', '=', 'customers.id')
             ->get(['customer_payments.*', 'customers.customer_name']);
 
@@ -1926,10 +1930,14 @@ class ReportingController extends Controller
                 return $item['amount'] != 0;  // Only show if there's actual cash refund
             });
 
-        // E. Vendor Receipts (Cash In: plus)
+        // E. Vendor Receipts (Cash account only: Cash In = plus)
         $vendorReceipts = DB::table('vendor_payments')
             ->whereDate('payment_date', $selectedDate)
             ->where('adjustment_type', 'plus')
+            ->where(function ($q) {
+                $q->where('vendor_payments.account_id', 1)
+                  ->orWhereNull('vendor_payments.account_id');
+            })
             ->leftJoin('vendors', 'vendor_payments.vendor_id', '=', 'vendors.id')
             ->get(['vendor_payments.amount', 'vendor_payments.note', 'vendors.name'])
             ->map(function($vp) {
@@ -1945,11 +1953,15 @@ class ReportingController extends Controller
         $totalIn = $allReceipts->sum('amount');
 
         // 3. PAYMENTS (Cash Out)
-        // A. Vendor Payments (Cash Out: minus or null)
+        // A. Vendor Payments (Cash account only: Cash Out = minus or null)
         $vendorPayments = DB::table('vendor_payments')
             ->whereDate('payment_date', $selectedDate)
             ->where(function($q) {
                 $q->where('adjustment_type', 'minus')->orWhereNull('adjustment_type');
+            })
+            ->where(function ($q) {
+                $q->where('vendor_payments.account_id', 1)
+                  ->orWhereNull('vendor_payments.account_id');
             })
             ->leftJoin('vendors', 'vendor_payments.vendor_id', '=', 'vendors.id')
             ->get(['vendor_payments.amount', 'vendor_payments.note', 'vendors.name'])
