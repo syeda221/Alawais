@@ -1949,7 +1949,22 @@ class ReportingController extends Controller
                 ];
             });
 
-        $allReceipts = $salesReceipts->merge($customerRecoveries)->merge($receiptVouchers)->merge($vendorReceipts);
+        // F. Account Transfers into Cash (Bank -> Cash: Cash In)
+        $bankToCashTransfers = DB::table('account_transfers')
+            ->whereDate('transfer_date', $selectedDate)
+            ->where('to_account_id', 1)
+            ->leftJoin('accounts', 'account_transfers.from_account_id', '=', 'accounts.id')
+            ->get(['account_transfers.amount', 'account_transfers.atvid', 'account_transfers.remarks', 'accounts.title as from_account'])
+            ->map(function($tr) {
+                return [
+                    'title' => 'Transfer From ' . ($tr->from_account ?? 'Bank') . ' (Cash In)',
+                    'ref' => $tr->atvid ?? 'Transfer',
+                    'party' => $tr->remarks ?? '-',
+                    'amount' => (float) $tr->amount
+                ];
+            });
+
+        $allReceipts = $salesReceipts->merge($customerRecoveries)->merge($receiptVouchers)->merge($vendorReceipts)->merge($bankToCashTransfers);
         $totalIn = $allReceipts->sum('amount');
 
         // 3. PAYMENTS (Cash Out)
@@ -2000,7 +2015,22 @@ class ReportingController extends Controller
                 ];
             });
 
-        $allPayments = $vendorPayments->merge($expenseVouchers)->merge($paymentVouchers)->merge($customerPaymentsToCustomer)->merge($salesReturns);
+        // D. Account Transfers out of Cash (Cash -> Bank Deposit: Cash Out)
+        $cashToBankTransfers = DB::table('account_transfers')
+            ->whereDate('transfer_date', $selectedDate)
+            ->where('from_account_id', 1)
+            ->leftJoin('accounts', 'account_transfers.to_account_id', '=', 'accounts.id')
+            ->get(['account_transfers.amount', 'account_transfers.atvid', 'account_transfers.remarks', 'accounts.title as to_account'])
+            ->map(function($tr) {
+                return [
+                    'title' => 'Transfer To ' . ($tr->to_account ?? 'Bank') . ' (Cash Out)',
+                    'ref' => $tr->atvid ?? 'Transfer',
+                    'party' => $tr->remarks ?? '-',
+                    'amount' => (float) $tr->amount
+                ];
+            });
+
+        $allPayments = $vendorPayments->merge($expenseVouchers)->merge($paymentVouchers)->merge($customerPaymentsToCustomer)->merge($salesReturns)->merge($cashToBankTransfers);
         $totalOut = $allPayments->sum('amount');
 
         // 4. CLOSING
