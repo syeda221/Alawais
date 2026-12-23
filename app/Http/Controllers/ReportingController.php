@@ -108,11 +108,11 @@ class ReportingController extends Controller
     public function fetchItemStock(Request $request)
     {
         $productId = $request->product_id;
-        $startDate = $request->start_date ?? date('Y-m-01');
-        $endDate   = $request->end_date ?? date('Y-m-t');
+        $startDate = $request->filled('start_date') ? $request->start_date : null;
+        $endDate   = $request->filled('end_date') ? $request->end_date : null;
 
-        $startDateTime = $startDate . ' 00:00:00';
-        $endDateTime   = $endDate . ' 23:59:59';
+        $startDateTime = $startDate ? $startDate . ' 00:00:00' : null;
+        $endDateTime   = $endDate ? $endDate . ' 23:59:59' : null;
 
         $rows = [];
         $grandTotalValue = 0;
@@ -131,13 +131,21 @@ class ReportingController extends Controller
             ->paginate($perPage);
 
         foreach ($products as $product) {
-            // 🔹 Purchases in date range (for transaction view)
-            $purchaseData = DB::table('purchase_items')
-                ->where('product_id', $product->id)
-                ->whereBetween('created_at', [$startDateTime, $endDateTime])
+            // 🔹 Purchases (filter by invoice purchase_date, not created_at)
+            $purchaseQuery = DB::table('purchase_items')
+                ->join('purchases', 'purchase_items.purchase_id', '=', 'purchases.id')
+                ->where('purchase_items.product_id', $product->id);
+            if ($startDate && $endDate) {
+                $purchaseQuery->whereBetween('purchases.purchase_date', [$startDate, $endDate]);
+            } elseif ($startDate) {
+                $purchaseQuery->whereDate('purchases.purchase_date', '>=', $startDate);
+            } elseif ($endDate) {
+                $purchaseQuery->whereDate('purchases.purchase_date', '<=', $endDate);
+            }
+            $purchaseData = $purchaseQuery
                 ->select(
-                    DB::raw('COALESCE(SUM(qty),0) as total_qty'),
-                    DB::raw('COALESCE(SUM(line_total),0) as total_amount')
+                    DB::raw('COALESCE(SUM(purchase_items.qty),0) as total_qty'),
+                    DB::raw('COALESCE(SUM(purchase_items.line_total),0) as total_amount')
                 )
                 ->first();
 
@@ -153,22 +161,35 @@ class ReportingController extends Controller
                 ? ($allTimePurchase->total_amount / $allTimePurchase->total_qty)
                 : (float) ($product->wholesale_price ?? 0);
 
-            // 🔹 Inward Quantity (from inward_gatepasses) in date range
-            $inwardData = DB::table('inward_gatepasses')
+            // 🔹 Inward Quantity (from inward_gatepasses)
+            $inwardQuery = DB::table('inward_gatepasses')
                 ->join('inward_gatepass_items', 'inward_gatepasses.id', '=', 'inward_gatepass_items.inward_gatepass_id')
-                ->where('inward_gatepass_items.product_id', $product->id)
-                ->whereBetween('inward_gatepasses.gatepass_date', [$startDate, $endDate])
+                ->where('inward_gatepass_items.product_id', $product->id);
+            if ($startDate && $endDate) {
+                $inwardQuery->whereBetween('inward_gatepasses.gatepass_date', [$startDate, $endDate]);
+            } elseif ($startDate) {
+                $inwardQuery->whereDate('inward_gatepasses.gatepass_date', '>=', $startDate);
+            } elseif ($endDate) {
+                $inwardQuery->whereDate('inward_gatepasses.gatepass_date', '<=', $endDate);
+            }
+            $inwardData = $inwardQuery
                 ->select(DB::raw('COALESCE(SUM(inward_gatepass_items.qty),0) as total_inward_qty'))
                 ->first();
 
-            // 🔹 Sales in date range (for transaction view)
+            // 🔹 Sales
             $sold = 0.0;
             $saleAmount = 0.0;
-            $sales = DB::table('sales')
-                ->whereBetween('created_at', [$startDateTime, $endDateTime])
+            $salesQuery = DB::table('sales')
                 ->select('product', 'qty', 'per_total')
-                ->whereNotNull('product')
-                ->get();
+                ->whereNotNull('product');
+            if ($startDateTime && $endDateTime) {
+                $salesQuery->whereBetween('created_at', [$startDateTime, $endDateTime]);
+            } elseif ($startDateTime) {
+                $salesQuery->where('created_at', '>=', $startDateTime);
+            } elseif ($endDateTime) {
+                $salesQuery->where('created_at', '<=', $endDateTime);
+            }
+            $sales = $salesQuery->get();
 
             foreach ($sales as $s) {
                 $pIds = array_map('trim', explode(',', $s->product));
@@ -183,38 +204,65 @@ class ReportingController extends Controller
                 }
             }
 
-            // 🔹 Group Product Production (Stock Added) in date range
-            $producedData = DB::table('group_products')
-                ->where('product_id', $product->id)
-                ->whereBetween('created_at', [$startDateTime, $endDateTime])
+            // 🔹 Group Product Production (Stock Added)
+            $producedQuery = DB::table('group_products')
+                ->where('product_id', $product->id);
+            if ($startDateTime && $endDateTime) {
+                $producedQuery->whereBetween('created_at', [$startDateTime, $endDateTime]);
+            } elseif ($startDateTime) {
+                $producedQuery->where('created_at', '>=', $startDateTime);
+            } elseif ($endDateTime) {
+                $producedQuery->where('created_at', '<=', $endDateTime);
+            }
+            $producedData = $producedQuery
                 ->select(DB::raw('COALESCE(SUM(quantity_produced),0) as total_produced'))
                 ->first();
             $producedQty = (float) $producedData->total_produced;
 
-            // 🔹 Used as Component in Group Product (Stock Deducted) in date range
-            $usedData = DB::table('group_product_components')
-                ->where('product_id', $product->id)
-                ->whereBetween('created_at', [$startDateTime, $endDateTime])
+            // 🔹 Used as Component in Group Product (Stock Deducted)
+            $usedQuery = DB::table('group_product_components')
+                ->where('product_id', $product->id);
+            if ($startDateTime && $endDateTime) {
+                $usedQuery->whereBetween('created_at', [$startDateTime, $endDateTime]);
+            } elseif ($startDateTime) {
+                $usedQuery->where('created_at', '>=', $startDateTime);
+            } elseif ($endDateTime) {
+                $usedQuery->where('created_at', '<=', $endDateTime);
+            }
+            $usedData = $usedQuery
                 ->select(DB::raw('COALESCE(SUM(quantity_used),0) as total_used'))
                 ->first();
             $usedQty = (float) $usedData->total_used;
 
-            // 🔹 Purchase Returns in date range
-            $purchaseReturnData = DB::table('purchase_return_items')
+            // 🔹 Purchase Returns
+            $purchaseReturnQuery = DB::table('purchase_return_items')
                 ->join('purchase_returns', 'purchase_returns.id', '=', 'purchase_return_items.purchase_return_id')
-                ->where('purchase_return_items.product_id', $product->id)
-                ->whereBetween('purchase_returns.created_at', [$startDateTime, $endDateTime])
+                ->where('purchase_return_items.product_id', $product->id);
+            if ($startDateTime && $endDateTime) {
+                $purchaseReturnQuery->whereBetween('purchase_returns.created_at', [$startDateTime, $endDateTime]);
+            } elseif ($startDateTime) {
+                $purchaseReturnQuery->where('purchase_returns.created_at', '>=', $startDateTime);
+            } elseif ($endDateTime) {
+                $purchaseReturnQuery->where('purchase_returns.created_at', '<=', $endDateTime);
+            }
+            $purchaseReturnData = $purchaseReturnQuery
                 ->select(
                     DB::raw('COALESCE(SUM(purchase_return_items.qty),0) as total_return_qty'),
                     DB::raw('COALESCE(SUM(purchase_return_items.line_total),0) as total_return_amount')
                 )
                 ->first();
 
-            // 🔹 Sale Returns in date range
-            $saleReturnData = DB::table('sales_returns')
-                ->whereBetween('created_at', [$startDateTime, $endDateTime])
-                ->select('product', 'qty', 'per_total')
-                ->get();
+            // 🔹 Sale Returns
+            $saleReturnQuery = DB::table('sales_returns')
+                ->select('product', 'qty', 'per_total');
+            if ($startDateTime && $endDateTime) {
+                $saleReturnQuery->whereBetween('created_at', [$startDateTime, $endDateTime]);
+            } elseif ($startDateTime) {
+                $saleReturnQuery->where('created_at', '>=', $startDateTime);
+            } elseif ($endDateTime) {
+                $saleReturnQuery->where('created_at', '<=', $endDateTime);
+            }
+            $saleReturnData = $saleReturnQuery->get();
 
             $saleReturnQty = 0;
             $saleReturnAmount = 0;
@@ -294,55 +342,15 @@ class ReportingController extends Controller
 
     public function fetchFinancialSummary()
     {
-        // ── 1. Customer Dues (Total Sales - Total Received) ──────────────
-        $totalSales = DB::table('sales')->sum('total_net');
-        $totalSaleReturns = DB::table('sales_returns')->sum('total_net');
+        // ── 1. Customer Dues (single source of truth matching Party Balance Sheet) ──
+        $customerDues = DB::table('customers')->pluck('id')->sum(function ($customerId) {
+            return $this->calculateCustomerBalance($customerId);
+        });
 
-        // Cash collected directly on sale
-        $totalCashOnSale = DB::table('sales')->selectRaw('SUM(cash + card) as total')->value('total') ?? 0;
-
-        // Customer payments (minus adjustments)
-        $custPaymentsIn   = DB::table('customer_payments')->where('adjustment_type', '!=', 'plus')->sum('amount');
-        $custPaymentsPlus = DB::table('customer_payments')->where('adjustment_type', 'plus')->sum('amount');
-
-        // Receipt Vouchers for customers
-        $custRVs = DB::table('receipts_vouchers')->where('type', 'customer')->sum('total_amount');
-
-        // Payment Vouchers for customers (debit on customer = increases due)
-        $custPVs = DB::table('payment_vouchers')->where('type', 'customer')->sum('total_amount');
-
-        $customerDues = $totalSales
-            - $totalSaleReturns
-            - $totalCashOnSale
-            - $custPaymentsIn
-            + $custPaymentsPlus
-            - $custRVs
-            + $custPVs;
-
-        // Opening balance dues
-        $openingCustomerDues = DB::table('customers')->sum('opening_balance');
-        $customerDues += $openingCustomerDues;
-
-        // ── 2. Vendor Dues (Total Purchases - Total Paid) ─────────────────
-        $totalPurchases     = DB::table('purchases')->sum('net_amount');
-        $totalPurchReturns  = DB::table('purchase_returns')->sum('net_amount');
-        $totalPaidOnPurch   = DB::table('purchases')->sum('paid_amount');
-
-        $vendorPaymentsOut  = DB::table('vendor_payments')->sum('amount');
-
-        // Payment Vouchers for vendors (buying from them = credit)
-        $vendorPVs = DB::table('payment_vouchers')->where('type', 'vendor')->sum('total_amount');
-        $vendorRVs = DB::table('receipts_vouchers')->where('type', 'vendor')->sum('total_amount');
-
-        $vendorOpeningBalance = DB::table('vendors')->sum('opening_balance');
-
-        $vendorDues = $totalPurchases
-            - $totalPurchReturns
-            - $totalPaidOnPurch
-            - $vendorPaymentsOut
-            - $vendorRVs
-            + $vendorRVs
-            + $vendorOpeningBalance;
+        // ── 2. Vendor Dues (single source of truth matching Party Balance Sheet) ────
+        $vendorDues = DB::table('vendors')->pluck('id')->sum(function ($vendorId) {
+            return $this->calculateVendorBalance($vendorId);
+        });
 
         // ── 3. Cash/Bank Balances from Chart of Accounts ─────────────────
         // Account opening_balance is kept up-to-date by SimpleFinanceController
@@ -1590,13 +1598,15 @@ class ReportingController extends Controller
             $vendors = $query->get();
             foreach ($vendors as $v) {
                 $balance = $this->calculateVendorBalance($v->id);
+                // Convention: Dr (receivable) is positive, Cr (payable) is negative
+                $netVendorBalance = -$balance;
                 $results[] = [
                     'name' => $v->name,
                     'type' => 'Vendor',
                     'mobile' => $v->phone,
                     'address' => $v->address,
-                    'balance' => $balance,
-                    'side' => $balance >= 0 ? 'Dr' : 'Cr',
+                    'balance' => $netVendorBalance,
+                    'side' => $netVendorBalance >= 0 ? 'Dr' : 'Cr',
                 ];
             }
         }
@@ -1733,7 +1743,12 @@ class ReportingController extends Controller
             }
         }
 
-        return $opening + $purchases - $netPayments - $returns + $tvImpact;
+        $otherIncomes = (float) DB::table('other_incomes')
+            ->where('party_type', 'vendor')
+            ->where('vendor_id', $vendorId)
+            ->sum('amount');
+
+        return $opening + $purchases - $netPayments - $returns + $tvImpact - $otherIncomes;
     }
 
     public function cashbook()
@@ -1855,9 +1870,13 @@ class ReportingController extends Controller
                 ];
             });
 
-        // B. Customer Payments (Recoveries = minus, Refunds/Gave Cash = plus)
+        // B. Customer Payments (Cash account only: Recoveries = minus, Refunds/Gave Cash = plus)
         $rawCustomerPayments = DB::table('customer_payments')
             ->whereDate('payment_date', $selectedDate)
+            ->where(function ($q) {
+                $q->where('customer_payments.account_id', 1)
+                  ->orWhereNull('customer_payments.account_id');
+            })
             ->leftJoin('customers', 'customer_payments.customer_id', '=', 'customers.id')
             ->get(['customer_payments.*', 'customers.customer_name']);
 
@@ -1911,10 +1930,14 @@ class ReportingController extends Controller
                 return $item['amount'] != 0;  // Only show if there's actual cash refund
             });
 
-        // E. Vendor Receipts (Cash In: plus)
+        // E. Vendor Receipts (Cash account only: Cash In = plus)
         $vendorReceipts = DB::table('vendor_payments')
             ->whereDate('payment_date', $selectedDate)
             ->where('adjustment_type', 'plus')
+            ->where(function ($q) {
+                $q->where('vendor_payments.account_id', 1)
+                  ->orWhereNull('vendor_payments.account_id');
+            })
             ->leftJoin('vendors', 'vendor_payments.vendor_id', '=', 'vendors.id')
             ->get(['vendor_payments.amount', 'vendor_payments.note', 'vendors.name'])
             ->map(function($vp) {
@@ -1926,15 +1949,34 @@ class ReportingController extends Controller
                 ];
             });
 
-        $allReceipts = $salesReceipts->merge($customerRecoveries)->merge($receiptVouchers)->merge($vendorReceipts);
+        // F. Account Transfers into Cash (Bank -> Cash: Cash In)
+        $bankToCashTransfers = DB::table('account_transfers')
+            ->whereDate('transfer_date', $selectedDate)
+            ->where('to_account_id', 1)
+            ->leftJoin('accounts', 'account_transfers.from_account_id', '=', 'accounts.id')
+            ->get(['account_transfers.amount', 'account_transfers.atvid', 'account_transfers.remarks', 'accounts.title as from_account'])
+            ->map(function($tr) {
+                return [
+                    'title' => 'Transfer From ' . ($tr->from_account ?? 'Bank') . ' (Cash In)',
+                    'ref' => $tr->atvid ?? 'Transfer',
+                    'party' => $tr->remarks ?? '-',
+                    'amount' => (float) $tr->amount
+                ];
+            });
+
+        $allReceipts = $salesReceipts->merge($customerRecoveries)->merge($receiptVouchers)->merge($vendorReceipts)->merge($bankToCashTransfers);
         $totalIn = $allReceipts->sum('amount');
 
         // 3. PAYMENTS (Cash Out)
-        // A. Vendor Payments (Cash Out: minus or null)
+        // A. Vendor Payments (Cash account only: Cash Out = minus or null)
         $vendorPayments = DB::table('vendor_payments')
             ->whereDate('payment_date', $selectedDate)
             ->where(function($q) {
                 $q->where('adjustment_type', 'minus')->orWhereNull('adjustment_type');
+            })
+            ->where(function ($q) {
+                $q->where('vendor_payments.account_id', 1)
+                  ->orWhereNull('vendor_payments.account_id');
             })
             ->leftJoin('vendors', 'vendor_payments.vendor_id', '=', 'vendors.id')
             ->get(['vendor_payments.amount', 'vendor_payments.note', 'vendors.name'])
@@ -1973,7 +2015,22 @@ class ReportingController extends Controller
                 ];
             });
 
-        $allPayments = $vendorPayments->merge($expenseVouchers)->merge($paymentVouchers)->merge($customerPaymentsToCustomer)->merge($salesReturns);
+        // D. Account Transfers out of Cash (Cash -> Bank Deposit: Cash Out)
+        $cashToBankTransfers = DB::table('account_transfers')
+            ->whereDate('transfer_date', $selectedDate)
+            ->where('from_account_id', 1)
+            ->leftJoin('accounts', 'account_transfers.to_account_id', '=', 'accounts.id')
+            ->get(['account_transfers.amount', 'account_transfers.atvid', 'account_transfers.remarks', 'accounts.title as to_account'])
+            ->map(function($tr) {
+                return [
+                    'title' => 'Transfer To ' . ($tr->to_account ?? 'Bank') . ' (Cash Out)',
+                    'ref' => $tr->atvid ?? 'Transfer',
+                    'party' => $tr->remarks ?? '-',
+                    'amount' => (float) $tr->amount
+                ];
+            });
+
+        $allPayments = $vendorPayments->merge($expenseVouchers)->merge($paymentVouchers)->merge($customerPaymentsToCustomer)->merge($salesReturns)->merge($cashToBankTransfers);
         $totalOut = $allPayments->sum('amount');
 
         // 4. CLOSING
@@ -2084,10 +2141,11 @@ class ReportingController extends Controller
             $endDate   = Carbon::now()->endOfMonth()->toDateString();
         }
 
-        list($boughtMap, $soldMap) = $this->buildGlobalStockMaps($startDate);
-
         // --- SALES PROFIT ---
-        $sales = Sale::whereBetween(DB::raw('DATE(created_at)'), [$startDate, $endDate])->get();
+        $sales = Sale::whereBetween(DB::raw('DATE(created_at)'), [$startDate, $endDate])
+            ->orderBy('created_at', 'asc')
+            ->orderBy('id', 'asc')
+            ->get();
         $totalSalesProfit = 0;
         $totalSalesAmount = 0;
         $totalExtraDiscount = 0;
@@ -2125,20 +2183,7 @@ class ReportingController extends Controller
                     $purchaseCost = 0;
                 }
 
-                $availableForCosting = ($boughtMap[$pid] ?? 0) - ($soldMap[$pid] ?? 0);
-                
-                if ($availableForCosting > 0) {
-                    $qtyWithCost = min($qty, $availableForCosting);
-                    $qtyFree = $qty - $qtyWithCost;
-                } else {
-                    $qtyWithCost = 0;
-                    $qtyFree = $qty;
-                }
-                
-                if (!isset($soldMap[$pid])) $soldMap[$pid] = 0;
-                $soldMap[$pid] += $qty;
-
-                $itemProfit = ($price - $purchaseCost) * $qtyWithCost + ($price - 0) * $qtyFree;
+                $itemProfit = ($price - $purchaseCost) * $qty;
                 $totalSalesProfit += $itemProfit;
                 
                 $productName = $product ? $product->item_name : 'Unknown Product (ID: '.$pid.')';
@@ -2226,10 +2271,11 @@ class ReportingController extends Controller
             $endDate   = Carbon::now()->endOfMonth()->toDateString();
         }
 
-        list($boughtMap, $soldMap) = $this->buildGlobalStockMaps($startDate);
-
         // --- SALES INFO ---
-        $sales = Sale::whereBetween(DB::raw('DATE(created_at)'), [$startDate, $endDate])->get();
+        $sales = Sale::whereBetween(DB::raw('DATE(created_at)'), [$startDate, $endDate])
+            ->orderBy('created_at', 'asc')
+            ->orderBy('id', 'asc')
+            ->get();
 
         $customerWiseData = [];
 
@@ -2268,35 +2314,18 @@ class ReportingController extends Controller
 
                 $product = Product::find($pid);
                 
-                // Fetch actual purchase price at or before the time of sale
+                // Fetch actual purchase price on or before the sale date
                 $latestPurchase = DB::table('purchase_items')
                     ->join('purchases', 'purchase_items.purchase_id', '=', 'purchases.id')
                     ->where('purchase_items.product_id', $pid)
-                    ->where('purchases.created_at', '<=', $sale->created_at)
-                    ->orderBy('purchases.created_at', 'desc')
+                    ->whereDate('purchases.purchase_date', '<=', \Carbon\Carbon::parse($sale->created_at)->toDateString())
+                    ->orderBy('purchases.purchase_date', 'desc')
                     ->orderBy('purchase_items.id', 'desc')
                     ->value('purchase_items.price');
                 
-                if ($latestPurchase) {
-                    $purchaseCost = (float) $latestPurchase;
-                } else {
-                    $purchaseCost = 0;
-                }
+                $purchaseCost = $latestPurchase ? (float) $latestPurchase : 0;
 
-                $availableForCosting = ($boughtMap[$pid] ?? 0) - ($soldMap[$pid] ?? 0);
-                
-                if ($availableForCosting > 0) {
-                    $qtyWithCost = min($qty, $availableForCosting);
-                    $qtyFree = $qty - $qtyWithCost;
-                } else {
-                    $qtyWithCost = 0;
-                    $qtyFree = $qty;
-                }
-                
-                if (!isset($soldMap[$pid])) $soldMap[$pid] = 0;
-                $soldMap[$pid] += $qty;
-
-                $itemProfit = ($price - $purchaseCost) * $qtyWithCost + ($price - 0) * $qtyFree;
+                $itemProfit = ($price - $purchaseCost) * $qty;
                 $saleProfit += $itemProfit;
             }
 
