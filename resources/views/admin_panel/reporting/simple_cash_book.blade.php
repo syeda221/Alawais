@@ -186,6 +186,27 @@
                                 <strong>DAY CLOSED</strong><br>
                                 <span class="small">The balance has been carried forward to the next day.</span>
                             </div>
+                            @if(isset($savedClosing) && abs($savedClosing - $closing) > 0.01)
+                            <div class="alert alert-warning border-2 py-3 mt-3 mb-0 shadow-sm">
+                                <i class="fas fa-exclamation-triangle me-1"></i>
+                                <strong>Balance Mismatch Detected</strong><br>
+                                <span class="small d-block mb-2">
+                                    Saved Closing: <strong>₨ {{ number_format($savedClosing, 2) }}</strong><br>
+                                    Current Live Closing: <strong>₨ {{ number_format($closing, 2) }}</strong>
+                                </span>
+                                <form action="{{ route('report.cash_book.close') }}" method="POST">
+                                    @csrf
+                                    <input type="hidden" name="date" value="{{ $selectedDate }}">
+                                    <input type="hidden" name="opening" value="{{ $opening }}">
+                                    <input type="hidden" name="total_in" value="{{ $totalIn }}">
+                                    <input type="hidden" name="total_out" value="{{ $totalOut }}">
+                                    <button type="submit" class="btn btn-warning btn-sm w-100 fw-bold"
+                                            onclick="return confirm('Re-sync closed day balance to ₨ {{ number_format($closing, 2) }} and update next day opening?')">
+                                        <i class="fas fa-sync-alt me-1"></i> Re-sync &amp; Update Closing
+                                    </button>
+                                </form>
+                            </div>
+                            @endif
                             @else
                             <form action="{{ route('report.cash_book.close') }}" method="POST" id="closeDayForm">
                                 @csrf

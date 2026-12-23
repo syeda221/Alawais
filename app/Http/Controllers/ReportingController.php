@@ -1980,10 +1980,12 @@ class ReportingController extends Controller
         $closing = $opening + $totalIn - $totalOut;
 
         // Check if day is already closed
-        $dayClosed = DB::table('day_closings')
+        $closedRecord = DB::table('day_closings')
             ->where('date', $selectedDate)
             ->where('is_closed', true)
-            ->exists();
+            ->first();
+        $dayClosed = (bool) $closedRecord;
+        $savedClosing = $closedRecord ? (float) $closedRecord->closing_balance : null;
 
         return view('admin_panel.reporting.simple_cash_book', compact(
             'selectedDate',
@@ -1993,7 +1995,8 @@ class ReportingController extends Controller
             'totalIn',
             'totalOut',
             'closing',
-            'dayClosed'
+            'dayClosed',
+            'savedClosing'
         ));
     }
 
@@ -2023,14 +2026,38 @@ class ReportingController extends Controller
 
             // Auto-open next day with this closing balance
             $nextDay = \Carbon\Carbon::parse($date)->addDay()->toDateString();
-            DB::table('day_closings')->updateOrInsert(
-                ['date' => $nextDay],
-                [
-                    'opening_balance' => $closing,
-                    'is_closed' => false,
-                    'updated_at' => now()
-                ]
-            );
+            $existingNext = DB::table('day_closings')->where('date', $nextDay)->first();
+            if ($existingNext && $existingNext->is_closed) {
+                // Cascade update subsequent days if they were already closed
+                $carryOpening = $closing;
+                $subsequentDays = DB::table('day_closings')
+                    ->where('date', '>', $date)
+                    ->orderBy('date', 'asc')
+                    ->get();
+                foreach ($subsequentDays as $subDay) {
+                    $newSubClosing = $subDay->is_closed
+                        ? ($carryOpening + (float) $subDay->total_in - (float) $subDay->total_out)
+                        : (float) $subDay->closing_balance;
+                    DB::table('day_closings')->where('id', $subDay->id)->update([
+                        'opening_balance' => $carryOpening,
+                        'closing_balance' => $newSubClosing,
+                        'updated_at' => now(),
+                    ]);
+                    if (!$subDay->is_closed) {
+                        break;
+                    }
+                    $carryOpening = $newSubClosing;
+                }
+            } else {
+                DB::table('day_closings')->updateOrInsert(
+                    ['date' => $nextDay],
+                    [
+                        'opening_balance' => $closing,
+                        'is_closed' => false,
+                        'updated_at' => now()
+                    ]
+                );
+            }
 
             DB::commit();
             return back()->with('success', 'Day Closed Successfully! Closing Balance: Rs. ' . number_format($closing, 2));
